@@ -1,17 +1,19 @@
 #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
 
 fn main() {
-    #[cfg(not(all(target_os = "windows", not(debug_assertions))))]
-    println!("cargo:rerun-if-changed=build.rs");
-    #[cfg(target_os = "windows")]
-    {
+    // Decided by the target rather than by `cfg!`, which describes the host running this build
+    // script: a Windows release cross-compiled from Linux needs its shaders too. There, point
+    // `GPUI_FXC_PATH` at something that runs fxc.exe (Wine, say).
+    let target_windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let target_release = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
+    if target_windows && target_release {
         // Compile HLSL shaders
-        #[cfg(not(debug_assertions))]
         compile_shaders();
+    } else {
+        println!("cargo:rerun-if-changed=build.rs");
     }
 }
 
-#[cfg(all(target_os = "windows", not(debug_assertions)))]
 mod shader_compilation {
     use std::{
         fs,
@@ -71,6 +73,7 @@ mod shader_compilation {
     }
 
     /// Locate `binary` in the newest installed Windows SDK.
+    #[cfg(target_os = "windows")]
     pub fn find_latest_windows_sdk_binary(
         binary: &str,
     ) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
@@ -115,6 +118,7 @@ mod shader_compilation {
 
     /// You can set the `GPUI_FXC_PATH` environment variable to specify the path to the fxc.exe compiler.
     fn find_fxc_compiler() -> String {
+        println!("cargo:rerun-if-env-changed=GPUI_FXC_PATH");
         // Check environment variable
         if let Ok(path) = std::env::var("GPUI_FXC_PATH")
             && Path::new(&path).exists()
@@ -122,8 +126,14 @@ mod shader_compilation {
             return path;
         }
 
+        #[cfg(not(target_os = "windows"))]
+        panic!(
+            "Building for Windows from another OS needs fxc.exe: set GPUI_FXC_PATH to a program that runs it with the same arguments (a script calling Wine, say)"
+        );
+
         // Try to find in PATH
         // NOTE: This has to be `where.exe` on Windows, not `where`, it must be ended with `.exe`
+        #[cfg(target_os = "windows")]
         if let Ok(output) = std::process::Command::new("where.exe")
             .arg("fxc.exe")
             .output()
@@ -133,10 +143,12 @@ mod shader_compilation {
             return path.trim().to_string();
         }
 
+        #[cfg(target_os = "windows")]
         if let Ok(Some(path)) = find_latest_windows_sdk_binary("fxc.exe") {
             return path.to_string_lossy().into_owned();
         }
 
+        #[cfg(target_os = "windows")]
         panic!("Failed to find fxc.exe");
     }
 
@@ -240,5 +252,4 @@ mod shader_compilation {
     }
 }
 
-#[cfg(all(target_os = "windows", not(debug_assertions)))]
 use shader_compilation::compile_shaders;
